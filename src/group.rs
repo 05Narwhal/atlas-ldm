@@ -9,7 +9,7 @@ use atlas_fs_core::error::{Error, Result};
 use atlas_fs_core::io::block::{BlockSource, BlockTarget};
 
 use crate::label::{Member, SECTOR};
-use crate::mapped::{Extent, Mapped, Plex};
+use crate::mapped::{Extent, Mapped, Parity, Plex};
 use crate::vmdb::{self, ComponentRec, Db, VolumeRec};
 
 /// Windows allows 32 disks in a striped or spanned volume and 32 mirrors are more than it makes.
@@ -78,6 +78,8 @@ pub struct Volume {
     pub len: u64,
     /// Its layout.
     pub layout: Layout,
+    /// A copy or a column is missing or out of date: it still reads, with less redundancy.
+    pub degraded: bool,
     /// Its bytes, when it can be read.
     pub source: Option<Arc<dyn BlockSource>>,
     /// The same bytes for writing, when the group was assembled writable and nothing forbids it.
@@ -134,8 +136,9 @@ pub fn assemble(members: &[(Member, Arc<dyn BlockSource>)]) -> Result<DiskGroup>
     )
 }
 
-/// The same, with a [`Volume::target`] for every volume that may be written: every disk it uses
-/// present and current, the database at rest, the volume and its parts healthy and not RAID-5.
+/// The same, with a [`Volume::target`] for every volume that may be written: simple, spanned or
+/// striped, every disk it uses present and current, the database at rest and the volume and its
+/// parts healthy. Mirrored and RAID-5 volumes are only ever read.
 ///
 /// # Errors
 ///
@@ -249,21 +252,27 @@ fn check_overlaps(db: &Db) -> Result<()> {
     Ok(())
 }
 
-/// One complete copy of a volume, or why it cannot be read.
+/// One complete copy of a volume, or why it cannot be read. `healthy`: a RAID-5 column may be
+/// worked out from the others.
 fn plex(
     db: &Db,
     component: &ComponentRec,
     size: u64,
     disks: &[Disk],
+    healthy: bool,
 ) -> std::result::Result<Plex, String> {
     let bad = || "a volume whose records do not add up".to_string();
     let (columns, stripe) = match component.layout {
         CONCATENATED => (1, 0),
-        STRIPED => (component.columns, component.stripe),
-        RAID5 => return Err("RAID-5 volumes are not read".to_string()),
+        STRIPED | RAID5 => (component.columns, component.stripe),
         _ => return Err("a layout this crate does not know".to_string()),
     };
-    if columns == 0 || columns > MAX_COLUMNS || (component.layout == STRIPED) != (stripe > 0) {
+    let raid5 = component.layout == RAID5;
+    if columns == 0 || columns > MAX_COLUMNS || (component.layout == CONCATENATED) != (stripe == 0)
+    {
+        return Err(bad());
+    }
+    if raid5 && columns < 3 {
         return Err(bad());
     }
     if stripe > MAX_STRIPE {
@@ -274,6 +283,7 @@ fn plex(
         return Err(bad());
     }
     let mut out = Vec::new();
+    let mut absent = None;
     for column in 0..columns {
         let mut parts: Vec<_> = db
             .partitions
@@ -283,6 +293,8 @@ fn plex(
         parts.sort_by_key(|p| p.column_offset);
         let mut extents = Vec::new();
         let mut at = 0u64;
+        // Why this column cannot be read from its own disks.
+        let mut gone = None;
         for part in parts {
             if part.column_offset != at || part.size == 0 {
                 return Err(bad());
@@ -292,11 +304,19 @@ fn plex(
                 .iter()
                 .find(|d| d.id == part.disk)
                 .ok_or_else(bad)?;
-            let index = disks
+            let found = disks
                 .iter()
-                .position(|d| d.member.disk_guid.eq_ignore_ascii_case(&record.guid))
-                .ok_or_else(|| format!("disk {} is missing", record.name))?;
+                .position(|d| d.member.disk_guid.eq_ignore_ascii_case(&record.guid));
+            let Some(index) = found else {
+                gone = Some(format!("disk {} is missing", record.name));
+                at = at.checked_add(part.size).ok_or_else(bad)?;
+                continue;
+            };
             let disk = disks.get(index).ok_or_else(bad)?;
+            // Parity written without this disk does not describe what is on it.
+            if raid5 && disk.stale {
+                gone = Some(format!("disk {} holds an older database", record.name));
+            }
             let end = part.start.checked_add(part.size).ok_or_else(bad)?;
             if end > disk.member.public_len {
                 return Err("a volume that runs past the end of its disk".to_string());
@@ -322,6 +342,14 @@ fn plex(
         // Every column must reach as far as the volume needs of it.
         let needed = if stripe == 0 {
             size
+        } else if raid5 {
+            let row = stripe
+                .checked_mul(columns.saturating_sub(1))
+                .ok_or_else(bad)?;
+            size.checked_add(row.saturating_sub(1))
+                .and_then(|n| n.checked_div(row))
+                .and_then(|rows| rows.checked_mul(stripe))
+                .ok_or_else(bad)?
         } else {
             let row = stripe.checked_mul(columns).ok_or_else(bad)?;
             let full = size.checked_div(row).ok_or_else(bad)?;
@@ -334,11 +362,30 @@ fn plex(
         if at < needed {
             return Err(bad());
         }
-        out.push(extents);
+        let Some(why) = gone else {
+            out.push(extents);
+            continue;
+        };
+        if !raid5 {
+            return Err(why);
+        }
+        if absent.replace(out.len()).is_some() {
+            return Err("two disks of this RAID-5 volume are missing or out of date".to_string());
+        }
+        if !healthy {
+            return Err(format!(
+                "{why}, and the volume is not marked healthy: its parity may not match"
+            ));
+        }
+        out.push(Vec::new());
     }
     Ok(Plex {
         columns: out,
         chunk: stripe.checked_mul(SECTOR).ok_or_else(bad)?,
+        parity: raid5.then_some(Parity {
+            absent,
+            rebuild: healthy,
+        }),
     })
 }
 
@@ -360,6 +407,7 @@ fn volume(db: &Db, record: &VolumeRec, disks: &[Disk]) -> Volume {
         guid: vmdb::guid_text(&record.guid),
         len: record.size.saturating_mul(SECTOR),
         layout,
+        degraded: false,
         source: None,
         target: None,
         unavailable: None,
@@ -370,8 +418,10 @@ fn volume(db: &Db, record: &VolumeRec, disks: &[Disk]) -> Volume {
     let mut why = "a volume with no parts".to_string();
     // A copy whose record is gone would be skipped by a write: no writing then.
     let mut lost = u64::try_from(components.len()).ok() != Some(record.components);
+    let sound = record.state == "ACTIVE" && record.flags & VOLUME_UNSOUND == 0;
     for component in &components {
-        match plex(db, component, record.size, disks) {
+        let healthy = sound && component.flags & COMPONENT_UNSOUND == 0;
+        match plex(db, component, record.size, disks, healthy) {
             Ok(p) => plexes.push(p),
             Err(error) => {
                 why = error;
@@ -397,17 +447,26 @@ fn volume(db: &Db, record: &VolumeRec, disks: &[Disk]) -> Volume {
     };
     plexes.sort_by_key(|p| stale(p));
 
+    out.degraded = lost
+        || plexes.iter().any(stale)
+        || plexes
+            .iter()
+            .any(|p| p.parity.is_some_and(|x| x.absent.is_some()));
     let used: Vec<usize> = plexes
         .iter()
         .flat_map(|p| p.columns.iter().flatten().map(|e| e.disk))
         .collect();
-    let refusal = if lost {
+    let refusal = if layout == Layout::Mirrored {
+        Some("mirrored volumes are opened for reading only")
+    } else if layout == Layout::Raid5 {
+        Some("RAID-5 volumes are opened for reading only")
+    } else if lost {
         Some("a copy of this volume is missing or unreadable")
     } else if db.pending {
         Some("the disk group was caught in the middle of a change")
     } else if plexes.iter().any(stale) {
         Some("a disk of this volume holds an older database")
-    } else if record.state != "ACTIVE" || record.flags & VOLUME_UNSOUND != 0 {
+    } else if !sound {
         Some("the volume is not marked healthy")
     } else if components.iter().any(|c| c.flags & COMPONENT_UNSOUND != 0) {
         Some("a part of the volume needs recovery")

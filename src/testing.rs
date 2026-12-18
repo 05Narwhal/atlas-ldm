@@ -78,6 +78,8 @@ pub struct Vol {
     /// One list of parts per copy; more than one is a mirror.
     pub copies: Vec<Vec<Part>>,
     pub state: &'static str,
+    /// The one copy's columns take turns holding the parity.
+    pub parity: bool,
 }
 
 impl Vol {
@@ -89,6 +91,7 @@ impl Vol {
             size: parts.iter().map(|p| p.size).sum(),
             copies: vec![parts],
             state: "ACTIVE",
+            parity: false,
         }
     }
 
@@ -118,6 +121,17 @@ impl Vol {
             size: each * disks.len() as u64,
             copies: vec![parts],
             state: "ACTIVE",
+            parity: false,
+        }
+    }
+
+    /// RAID-5 over `disks`, `each` sectors on every one, from `start` of its data region.
+    #[must_use]
+    pub fn raid5(name: &'static str, disks: &[usize], start: u64, each: u64, stripe: u64) -> Self {
+        Self {
+            size: each * (disks.len() as u64 - 1),
+            parity: true,
+            ..Self::striped(name, disks, start, each, stripe)
         }
     }
 
@@ -129,6 +143,7 @@ impl Vol {
             size: copies[0].size,
             copies: copies.iter().map(|p| vec![*p]).collect(),
             state: "ACTIVE",
+            parity: false,
         }
     }
 
@@ -139,6 +154,14 @@ impl Vol {
         let columns = parts.iter().map(|p| p.column).max().unwrap_or(0) + 1;
         let (column, at) = if self.stripe == 0 {
             (0, sector)
+        } else if self.parity {
+            let chunk = sector / self.stripe;
+            let data = columns - 1;
+            let row = chunk / data;
+            (
+                (data - row % columns + 1 + chunk % data) % columns,
+                row * self.stripe + sector % self.stripe,
+            )
         } else {
             let chunk = sector / self.stripe;
             (
@@ -151,6 +174,32 @@ impl Vol {
             .find(|p| p.column == column && at >= p.column_offset && at < p.column_offset + p.size)
             .expect("a sector no part holds");
         (p.disk, PUBLIC_START + p.start + (at - p.column_offset))
+    }
+}
+
+impl Vol {
+    /// Every row's parity column: the XOR of the sectors the other columns hold.
+    fn fill_parity(&self, disks: &mut [Vec<u8>]) {
+        let parts = &self.copies[0];
+        let columns = parts.len() as u64;
+        for row in 0..self.size / self.stripe / (columns - 1) {
+            let parity = columns - 1 - row % columns;
+            for s in 0..self.stripe {
+                let at = row * self.stripe + s;
+                let mut sum = [0u8; 512];
+                for p in parts.iter().filter(|p| p.column != parity) {
+                    let from = ((PUBLIC_START + p.start + at) * 512) as usize;
+                    for (byte, with) in sum.iter_mut().zip(&disks[p.disk][from..from + 512]) {
+                        *byte ^= with;
+                    }
+                }
+                let p = parts
+                    .iter()
+                    .find(|p| p.column == parity)
+                    .expect("a parity column");
+                put(&mut disks[p.disk], PUBLIC_START + p.start + at, &sum);
+            }
+        }
     }
 }
 
@@ -243,7 +292,11 @@ impl Group {
                 uint(&mut b, component);
                 string(&mut b, v.name);
                 string(&mut b, "ACTIVE");
-                b.push(if v.stripe == 0 { 2 } else { 1 });
+                b.push(match (v.parity, v.stripe) {
+                    (true, _) => 3,
+                    (false, 0) => 2,
+                    _ => 1,
+                });
                 b.extend_from_slice(&0u32.to_be_bytes());
                 uint(&mut b, parts.len() as u64);
                 b.extend_from_slice(&[0; 16]);
@@ -355,6 +408,9 @@ impl Group {
                     let (disk, at) = v.locate(copy, sector);
                     put(&mut disks[disk], at, &pattern(n as u8 + 1, sector));
                 }
+            }
+            if v.parity {
+                v.fill_parity(&mut disks);
             }
         }
         disks

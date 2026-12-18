@@ -6,12 +6,12 @@
 use atlas_fs_core::capability::{Capabilities, Cell, Feature as F, Kind, Level as L};
 
 const LDM_READ: &[Cell] = &[
-    Cell::new(F::ReadData, L::Partial)
-        .proof("test:volumes_read_back_in_every_layout")
-        .note("simple, spanned, striped and mirrored volumes; RAID-5 is listed, not read"),
-    Cell::new(F::MultiDevice, L::Partial)
-        .proof("test:volumes_read_back_in_every_layout")
-        .note("volumes across several disks; a missing one is named and a mirror still reads"),
+    Cell::new(F::ReadData, L::RealImages)
+        .proof("test:every_windows_made_set_reads")
+        .note("simple, spanned, striped, mirrored and RAID-5 volumes of Windows Server 2003 R2 and 2008 R2 disks, hashed against ldmtool; 512-byte sectors only"),
+    Cell::new(F::MultiDevice, L::RealImages)
+        .proof("test:every_windows_made_set_reads")
+        .note("volumes across several disks; a mirror and a RAID-5 volume read with one disk missing"),
     Cell::new(F::Check, L::Partial)
         .proof("test:hostile_databases_are_refused")
         .note("header and table-of-contents checksums, record bounds, overlapping partitions"),

@@ -7,18 +7,19 @@ Windows Dynamic Disks (the Logical Disk Manager), in safe Rust, on any
   header, table of contents and record region; checksums checked). A dynamic disk must never be
   treated as the basic disk its partition table pretends it is.
 - `assemble` puts the disks of one group together from the newest database copy, names the
-  missing ones and builds each volume as a block source: simple, spanned, striped and mirrored
-  (a mirror reads with a disk missing). RAID-5 is listed, not read.
+  missing ones and builds each volume as a block source: simple, spanned, striped, mirrored and
+  RAID-5. A mirror and a RAID-5 volume read with one disk missing or out of date; a RAID-5 volume
+  that is not marked healthy is not worked out from its parity.
 - `assemble_writable` (**not yet verified against Windows: do not use it on a disk that matters**)
-  also gives healthy volumes a block target that writes through to the
-  member disks. **The database is never changed.** Writes are refused when a disk is missing or
-  older than the others, the database was caught mid-change, or a volume, component or disk is
-  not marked healthy. A write cut off between the two copies of a mirror leaves them different
-  in the sectors being written; Windows is not told to resynchronise them.
+  also gives healthy simple, spanned and striped volumes a block target that writes through to
+  the member disks. Mirrored and RAID-5 volumes are only ever read. **The database is never
+  changed.** Writes are refused when a disk is missing or older than the others, the database
+  was caught mid-change, or a volume, component or disk is not marked healthy.
 
 Disks with 512-byte sectors only. The format has no official description: the layouts follow
 the reverse-engineered LDM documentation of the Linux-NTFS project. No kernel, libldm or other
-implementation's source was read.
+implementation's source was read. The volume bytes are checked against what `ldmtool` maps
+from the same Windows-made images (the RAID-5 rotation was read from its device table).
 
 ## Capabilities
 
@@ -27,8 +28,8 @@ implementation's source was read.
 
 | Feature | Read | Write |
 |---|---|---|
-| Read data | partial (`test:volumes_read_back_in_every_layout`): simple, spanned, striped and mirrored volumes; RAID-5 is listed, not read | - |
-| Multi-device | partial (`test:volumes_read_back_in_every_layout`): volumes across several disks; a missing one is named and a mirror still reads | - |
+| Read data | real images (`test:every_windows_made_set_reads`): simple, spanned, striped, mirrored and RAID-5 volumes of Windows Server 2003 R2 and 2008 R2 disks, hashed against ldmtool; 512-byte sectors only | - |
+| Multi-device | real images (`test:every_windows_made_set_reads`): volumes across several disks; a mirror and a RAID-5 volume read with one disk missing | - |
 | Check | partial (`test:hostile_databases_are_refused`): header and table-of-contents checksums, record bounds, overlapping partitions | - |
 | Overwrite | - | not supported |
 <!-- /capabilities:ldm -->

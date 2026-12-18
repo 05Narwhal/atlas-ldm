@@ -163,15 +163,23 @@ fn the_newest_database_wins_and_a_stale_disk_is_not_written() {
         group.volumes[0].target.is_none(),
         "it lies on the stale disk"
     );
-    assert!(group.volumes[4].target.is_some(), "the mirror does not");
+    assert!(group.volumes[5].target.is_some(), "Volume4 does not");
 }
 
 #[test]
-fn writes_reach_every_copy_and_nothing_else() {
+fn writes_reach_the_volume_and_nothing_else() {
     let spec = everything();
     let disks = mems(spec.filled(), u32::MAX);
     let group = writable(&disks);
     for (n, v) in group.volumes.iter().enumerate() {
+        if v.layout == Layout::Mirrored {
+            assert!(v.target.is_none());
+            assert_eq!(
+                v.read_only.as_deref(),
+                Some("mirrored volumes are opened for reading only")
+            );
+            continue;
+        }
         let target = v.target.as_ref().expect("healthy");
         let tag = n as u8 + 100;
         let data: Vec<u8> = (0..spec.volumes[n].size)
@@ -180,16 +188,17 @@ fn writes_reach_every_copy_and_nothing_else() {
         target.write_at(0, &data).unwrap();
         assert!(holds(&**v.source.as_ref().unwrap(), tag));
     }
-    // Every byte of every disk is what the layout says it should be: all copies of the new
-    // data, and the database, the header and the gaps as they were.
-    let mut expected: Vec<_> = (0..spec.disks).map(|i| spec.image(i)).collect();
+    // Every byte of every disk is what the layout says it should be: the new data, and the
+    // mirror, the database, the header and the gaps as they were.
+    let mut expected = spec.filled();
     for (n, v) in spec.volumes.iter().enumerate() {
-        for copy in 0..v.copies.len() {
-            for s in 0..v.size {
-                let (disk, at) = v.locate(copy, s);
-                let at = at as usize * 512;
-                expected[disk][at..at + 512].copy_from_slice(&pattern(n as u8 + 100, s));
-            }
+        if v.copies.len() > 1 {
+            continue;
+        }
+        for s in 0..v.size {
+            let (disk, at) = v.locate(0, s);
+            let at = at as usize * 512;
+            expected[disk][at..at + 512].copy_from_slice(&pattern(n as u8 + 100, s));
         }
     }
     for (disk, want) in disks.iter().zip(expected) {
@@ -198,22 +207,80 @@ fn writes_reach_every_copy_and_nothing_else() {
 }
 
 #[test]
-fn a_mirror_write_cut_between_its_copies_reads_the_first_copy() {
+fn a_write_cut_short_changes_only_the_volume() {
     let spec = everything();
-    let disks = mems(spec.filled(), 1);
-    let mirror = writable(&disks).volumes.remove(4);
-    let data = [0x5A; 512];
-    assert!(mirror.target.unwrap().write_at(0, &data).is_err());
-    // The copies now differ in that sector; this crate reads the first one, which has it.
-    let mut got = [0u8; 512];
-    mirror.source.unwrap().read_at(0, &mut got).unwrap();
-    assert_eq!(got, data);
-    let (disk, at) = spec.volumes[4].locate(1, 0);
-    let at = at as usize * 512;
-    assert_eq!(
-        disks[disk].bytes.lock().unwrap()[at..at + 512],
-        pattern(5, 0)
+    // A stripe over three disks, cut after every one of its chunks.
+    let n = 3;
+    let vol = &spec.volumes[n];
+    let data: Vec<u8> = (0..vol.size).flat_map(|s| pattern(9, s)).collect();
+    for writes in 0..vol.size / vol.stripe {
+        let disks = mems(spec.filled(), writes as u32);
+        let target = writable(&disks).volumes.remove(n).target.unwrap();
+        assert!(target.write_at(0, &data).is_err());
+        let mut expected = spec.filled();
+        for s in 0..writes * vol.stripe {
+            let (disk, at) = vol.locate(0, s);
+            let at = at as usize * 512;
+            expected[disk][at..at + 512].copy_from_slice(&pattern(9, s));
+        }
+        for (disk, want) in disks.iter().zip(expected) {
+            assert!(*disk.bytes.lock().unwrap() == want, "cut after {writes}");
+        }
+    }
+}
+
+#[test]
+fn raid5_reads_whole_and_with_any_one_disk_gone() {
+    let spec = Group::new(
+        4,
+        vec![
+            Vol::raid5("Raid1", &[0, 1, 2], 0, 48, 8),
+            Vol::raid5("Raid2", &[2, 0, 3, 1], 100, 40, 8),
+        ],
     );
+    let images = spec.filled();
+    for gone in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let disks: Vec<_> = (0..spec.disks)
+            .filter(|i| Some(*i) != gone)
+            .map(|i| images[i].clone())
+            .collect();
+        let group = read_only(&mems(disks, 0)).unwrap();
+        for (n, v) in group.volumes.iter().enumerate() {
+            assert_eq!(v.layout, Layout::Raid5);
+            assert_eq!(v.degraded, gone.is_some() && !(n == 0 && gone == Some(3)));
+            let source = v.source.as_ref().unwrap();
+            assert!(holds(&**source, n as u8 + 1), "{} without {gone:?}", v.name);
+            // A read that starts inside a chunk and runs over a row.
+            let mut buf = vec![0u8; 30 * 512];
+            source.read_at(5 * 512, &mut buf).unwrap();
+            assert_eq!(buf[29 * 512..], pattern(n as u8 + 1, 34));
+        }
+    }
+    // Two gone: nothing to work it out from.
+    let group = read_only(&mems(images[..2].to_vec(), 0)).unwrap();
+    assert!(group.volumes[0].degraded && group.volumes[0].source.is_some());
+    assert!(group.volumes[1].source.is_none());
+    // A disk left behind by the others is not read, whatever it holds.
+    let mut behind = spec.clone();
+    behind.committed = 99;
+    let mut old = images.clone();
+    old[1] = behind.image(1);
+    let group = read_only(&mems(old, 0)).unwrap();
+    assert_eq!(group.stale, 1);
+    for (n, v) in group.volumes.iter().enumerate() {
+        assert!(holds(&**v.source.as_ref().unwrap(), n as u8 + 1));
+    }
+    // Parity of a volume that needs recovery is not trusted.
+    let mut unsound = spec.clone();
+    unsound.volumes[0].state = "NEEDSYNC";
+    let images = unsound.filled();
+    let whole = read_only(&mems(images.clone(), 0)).unwrap();
+    assert!(holds(&**whole.volumes[0].source.as_ref().unwrap(), 1));
+    let group = read_only(&mems(images[..2].to_vec(), 0)).unwrap();
+    assert!(group.volumes[0].source.is_none());
+    // Never written.
+    let group = writable(&mems(spec.filled(), u32::MAX));
+    assert!(group.volumes.iter().all(|v| v.target.is_none()));
 }
 
 #[test]
