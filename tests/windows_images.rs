@@ -6,6 +6,8 @@
 //! data (`test/data/ldm-data.tar.xz`, Windows Server 2003 R2 and 2008 R2) and run
 //! `cargo test --test windows_images -- --ignored --nocapture`.
 
+#![allow(clippy::print_stdout)]
+
 use std::path::Path;
 use std::sync::Arc;
 
