@@ -86,7 +86,8 @@ pub struct Volume {
     pub target: Option<Arc<dyn BlockTarget>>,
     /// Why it cannot be read, when `source` is `None`.
     pub unavailable: Option<String>,
-    /// Why it cannot be written, when `target` is `None`.
+    /// Why it may not be written. `None` when it may, whether or not this group was opened for
+    /// writing (only then is there a `target`).
     pub read_only: Option<String>,
 }
 
@@ -493,9 +494,10 @@ fn volume(db: &Db, record: &VolumeRec, disks: &[Disk]) -> Volume {
             _ => Vec::new(),
         },
     });
-    if mapped.targets.is_empty() {
-        out.read_only = Some(refusal.unwrap_or("opened for reading").to_string());
-    } else {
+    // A group opened for reading has no targets; a volume it could write gives no reason, so a
+    // caller can tell it apart from one that must never be written.
+    out.read_only = refusal.map(str::to_string);
+    if !mapped.targets.is_empty() {
         out.target = Some(Arc::clone(&mapped) as Arc<dyn BlockTarget>);
     }
     out.source = Some(mapped);

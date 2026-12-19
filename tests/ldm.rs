@@ -363,3 +363,12 @@ fn hostile_databases_are_refused() {
         }
     }
 }
+
+/// What the app asks of a group opened for reading: which volumes could be written.
+#[test]
+fn a_reading_group_gives_a_reason_only_for_volumes_that_cannot_be_written() {
+    let group = Group::new(1, vec![Vol::concat("Volume1", vec![part(0, 0, 40, 0)])]);
+    let group = read_only(&mems(group.filled(), 0)).unwrap();
+    assert!(group.volumes[0].target.is_none());
+    assert_eq!(group.volumes[0].read_only, None);
+}
