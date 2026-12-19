@@ -20,7 +20,7 @@ pub(crate) const GPT_METADATA: [u8; 16] = [
 const MAX_GPT_ENTRIES: u64 = 1024;
 
 /// One dynamic disk: who it is, where its data lies and the copy of the database it holds.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Member {
     /// This disk's identifier, as the private header writes it.
