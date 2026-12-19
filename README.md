@@ -10,9 +10,9 @@ Windows Dynamic Disks (the Logical Disk Manager), in safe Rust, on any
   missing ones and builds each volume as a block source: simple, spanned, striped, mirrored and
   RAID-5. A mirror and a RAID-5 volume read with one disk missing or out of date; a RAID-5 volume
   that is not marked healthy is not worked out from its parity.
-- `assemble_writable` (**not yet verified against Windows: do not use it on a disk that matters**)
-  also gives healthy simple, spanned and striped volumes a block target that writes through to
-  the member disks. Mirrored and RAID-5 volumes are only ever read. **The database is never
+- `assemble_writable` also gives healthy simple, spanned and striped volumes a block target that
+  writes through to the member disks (checked on copies of Windows Server 2003 R2 and 2008 R2
+  images, never on a real disk). Mirrored and RAID-5 volumes are only ever read. **The database is never
   changed.** Writes are refused when a disk is missing or older than the others, the database
   was caught mid-change, or a volume, component or disk is not marked healthy.
 
@@ -31,7 +31,7 @@ from the same Windows-made images (the RAID-5 rotation was read from its device 
 | Read data | real images (`test:every_windows_made_set_reads`): simple, spanned, striped, mirrored and RAID-5 volumes of Windows Server 2003 R2 and 2008 R2 disks, hashed against ldmtool; 512-byte sectors only | - |
 | Multi-device | real images (`test:every_windows_made_set_reads`): volumes across several disks; a mirror and a RAID-5 volume read with one disk missing | - |
 | Check | partial (`test:hostile_databases_are_refused`): header and table-of-contents checksums, record bounds, overlapping partitions | - |
-| Overwrite | - | not supported |
+| Overwrite | - | real images (`test:ntfs_writes_through_every_writable_volume`): simple, spanned and striped volumes of the same disks: files written by atlas-ntfs, read back through ldmtool's mapping by the Linux and Windows NTFS drivers, nothing changed outside the written volumes; chkdsk finds the same single thing before and after (the old uppercase table of these volumes); never mirrored or RAID-5; the database is never changed |
 <!-- /capabilities:ldm -->
 
 ## Licence

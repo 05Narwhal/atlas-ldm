@@ -17,8 +17,9 @@ const LDM_READ: &[Cell] = &[
         .note("header and table-of-contents checksums, record bounds, overlapping partitions"),
 ];
 
-// Write-through exists (`assemble_writable`) but no outside checker has seen what it writes.
-const LDM_WRITE: &[Cell] = &[Cell::new(F::Overwrite, L::NotSupported)];
+const LDM_WRITE: &[Cell] = &[Cell::new(F::Overwrite, L::RealImages)
+    .proof("test:ntfs_writes_through_every_writable_volume")
+    .note("simple, spanned and striped volumes of the same disks: files written by atlas-ntfs, read back through ldmtool's mapping by the Linux and Windows NTFS drivers, nothing changed outside the written volumes; chkdsk finds the same single thing before and after (the old uppercase table of these volumes); never mirrored or RAID-5; the database is never changed")];
 
 /// What this crate reads and writes, per feature, and how each is known.
 pub const CAPABILITIES: &[Capabilities] = &[Capabilities::new(
