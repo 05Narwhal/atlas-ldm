@@ -18,6 +18,8 @@ test-util = []
 
 [dev-dependencies]
 sha2 = "0.10"
+# The writer for the write-through check (tests/windows_write.rs); no version, so publishing drops it.
+atlas-ntfs = { path = "../atlas-ntfs" }
 
 [dependencies]
 atlas-fs-core = { version = "26.1.1-a", path = "../atlas-fs-core" }
