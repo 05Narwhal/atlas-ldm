@@ -21,6 +21,33 @@ the reverse-engineered LDM documentation of the Linux-NTFS project. No kernel, l
 implementation's source was read. The volume bytes are checked against what `ldmtool` maps
 from the same Windows-made images (the RAID-5 rotation was read from its device table).
 
+## Quick start
+
+Give it every disk you have, as `atlas-fs-core` block sources.
+
+```rust,no_run
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use atlas_fs_core::io::block::BlockSource;
+
+fn disk_groups(disks: Vec<Arc<dyn BlockSource>>) -> atlas_fs_core::error::Result<()> {
+    let mut groups = BTreeMap::new();
+    for disk in disks {
+        if let Some(member) = atlas_ldm::probe(disk.as_ref())? {
+            groups.entry(member.group_guid.clone()).or_insert_with(Vec::new).push((member, disk));
+        }
+    }
+    for members in groups.values() {
+        let group = atlas_ldm::assemble(members)?;
+        for volume in &group.volumes {
+            println!("{}/{}: {} bytes", group.name, volume.name, volume.len);
+        }
+    }
+    Ok(())
+}
+```
+
 ## Capabilities
 
 <!-- capabilities:ldm -->
