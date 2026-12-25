@@ -13,8 +13,8 @@ Windows Dynamic Disks (the Logical Disk Manager), in safe Rust, on any
 - `assemble_writable` also gives healthy simple, spanned and striped volumes a block target that
   writes through to the member disks (checked on copies of Windows Server 2003 R2 and 2008 R2
   images, never on a real disk). Mirrored and RAID-5 volumes are only ever read. **The database is never
-  changed.** Writes are refused when a disk is missing or older than the others, the database
-  was caught mid-change, or a volume, component or disk is not marked healthy.
+  changed.** Writes are refused when a disk of the volume is missing or older than the others, the
+  database was caught mid-change, or a volume, component or disk is not marked healthy.
 
 Disks with 512-byte sectors only. The format has no official description: the layouts follow
 the reverse-engineered LDM documentation of the Linux-NTFS project. No kernel, libldm or other

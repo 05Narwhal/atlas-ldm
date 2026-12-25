@@ -13,7 +13,7 @@
 //! - [`assemble`] puts the disks of one group together and builds each volume;
 //!   [`assemble_writable`] also gives the healthy simple, spanned and striped ones a target that
 //!   writes through to the member disks. The database itself is never changed.
-
+#![doc = include_str!("../docs/guide.md")]
 // On-disk values are hostile: no unchecked arithmetic, casts or indexing. CI denies warnings, so
 // each lint is also the clippy gate. Unit tests are exempt.
 #![warn(
